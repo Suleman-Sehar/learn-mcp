@@ -1,0 +1,14 @@
+{
+	"name": "learn-mcp-step-04",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-08-22",
+	"observability": {
+		"enabled": true
+	},
+	"kv_namespaces": [
+		{
+			"binding": "NOTES",
+			"id": "8b954349f10349bc97bc9f763e903a3b"
+		}
+	]
+}
