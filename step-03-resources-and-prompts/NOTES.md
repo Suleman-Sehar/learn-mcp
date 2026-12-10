@@ -21,7 +21,7 @@ The Step 02 server still has the old behaviour. I did not change it, so Step 02 
 
 ## What I found in the clients
 - **Claude:** the prompt appears as "Summarize Account Notes" under + > Plugins. Typing `/` lists only skills, and I did not find an option to attach a resource.
-- **ChatGPT:** the plugin page lists only the app, and `/` shows only built-in commands.
+-**ChatGPT** does not list prompts or resources. When I addressed the app with @learn-mcp-step-03 and typed 'Summarize Account Notes', it called [tools you saw] and summarized both notes.
 
 ## Tests
 26 tests, run with `npm test` inside `step-03-resources-and-prompts`.
