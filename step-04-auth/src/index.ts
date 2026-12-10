@@ -306,8 +306,46 @@ const handler = createMcpHandler(createServer);
 // Initialize notifier after handler creation (handler is a singleton)
 resourcesNotifier = handler.notify;
 
+function signInPage(): Response {
+  const html = `<!DOCTYPE html>
+<html>
+<body>
+  <h2>Sign In</h2>
+  <form method="post" action="/api/auth/sign-in/email">
+    <input name="email" type="email" placeholder="Email" required />
+    <input name="password" type="password" placeholder="Password" required />
+    <button type="submit">Sign In</button>
+  </form>
+  <h2>Sign Up</h2>
+  <form method="post" action="/api/auth/sign-up/email">
+    <input name="email" type="email" placeholder="Email" required />
+    <input name="name" type="text" placeholder="Name" required />
+    <input name="password" type="password" placeholder="Password" required />
+    <button type="submit">Sign Up</button>
+  </form>
+</body>
+</html>`;
+  return new Response(html, { headers: { "Content-Type": "text/html" } });
+}
+
 export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handler(request, env, ctx);
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/api/auth") || url.pathname.startsWith("/.well-known")) {
+      const { createAuth } = await import("./auth");
+      const auth = createAuth(env);
+      return auth.handler(request);
+    }
+
+    if (url.pathname === "/sign-in") {
+      return Promise.resolve(signInPage());
+    }
+
+    if (url.pathname === "/mcp") {
+      return handler(request, env, ctx);
+    }
+
+    return Promise.resolve(new Response("Not found", { status: 404 }));
   },
 } satisfies ExportedHandler<Env>;

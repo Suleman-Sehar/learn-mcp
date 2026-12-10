@@ -2,4 +2,5 @@
 # Copy this file to .dev.vars and fill in your values
 # DO NOT commit .dev.vars (it's in .gitignore)
 
-# No secrets required for this step
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=generate-a-random-secret-here-using-openssl-rand-base64-32

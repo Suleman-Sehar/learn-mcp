@@ -2,6 +2,7 @@
 	"name": "learn-mcp-step-04",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-08-22",
+	"compatibility_flags": ["nodejs_compat"],
 	"observability": {
 		"enabled": true
 	},
@@ -10,5 +11,18 @@
 			"binding": "NOTES",
 			"id": "8b954349f10349bc97bc9f763e903a3b"
 		}
-	]
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "learn-mcp-step-04-auth",
+			"database_id": "ba58bc1d-0203-4d3f-a6ba-3a044e9e6857"
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "http://localhost:8787"
+	},
+	"secrets": {
+		"required": ["BETTER_AUTH_SECRET"]
+	}
 }
