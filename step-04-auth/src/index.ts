@@ -1,3 +1,4 @@
+import { createAuth } from "./auth";
 import { McpServer } from "@modelcontextprotocol/server";
 import { ResourceTemplate, ResourceNotFoundError } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
@@ -333,7 +334,6 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/auth") || url.pathname.startsWith("/.well-known")) {
-      const { createAuth } = await import("./auth");
       const auth = createAuth(env);
       return auth.handler(request);
     }
