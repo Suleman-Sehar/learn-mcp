@@ -4,6 +4,7 @@ import { ResourceTemplate, ResourceNotFoundError } from "@modelcontextprotocol/s
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { env as workerEnv } from "cloudflare:workers";
+import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 
 const NOTE_KEY_PREFIX = "note:";
 const TITLE_MAX = 120;
@@ -307,23 +308,68 @@ const handler = createMcpHandler(createServer);
 // Initialize notifier after handler creation (handler is a singleton)
 resourcesNotifier = handler.notify;
 
-function signInPage(): Response {
+function corsHeaders(): Record<string, string> {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Max-Age": "86400",
+  };
+}
+
+function handleOptions(): Response {
+  return new Response(null, { status: 204, headers: corsHeaders() });
+}
+
+function signInPage(request: Request): Response {
+  const url = new URL(request.url);
+  const searchParams = url.searchParams.toString();
+  const queryString = searchParams ? `?${searchParams}` : "";
+  
   const html = `<!DOCTYPE html>
 <html>
 <body>
   <h2>Sign In</h2>
-  <form method="post" action="/api/auth/sign-in/email">
+  <form id="signin-form">
     <input name="email" type="email" placeholder="Email" required />
     <input name="password" type="password" placeholder="Password" required />
     <button type="submit">Sign In</button>
   </form>
   <h2>Sign Up</h2>
-  <form method="post" action="/api/auth/sign-up/email">
+  <form id="signup-form">
     <input name="email" type="email" placeholder="Email" required />
     <input name="name" type="text" placeholder="Name" required />
     <input name="password" type="password" placeholder="Password" required />
     <button type="submit">Sign Up</button>
   </form>
+  <script>
+    async function submitForm(formId, endpoint) {
+      const form = document.getElementById(formId);
+      const formData = new FormData(form);
+      const res = await fetch(endpoint + "${queryString}", {
+        method: "POST",
+        body: formData,
+        redirect: "manual"
+      });
+      if (res.redirected || res.status === 302 || res.status === 303) {
+        const location = res.headers.get("location");
+        if (location) window.location.href = location;
+      } else if (res.ok) {
+        const data = await res.json();
+        if (data.redirectTo) {
+          window.location.href = data.redirectTo;
+        }
+      }
+    }
+    document.getElementById("signin-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitForm("signin-form", "/api/auth/sign-in/email");
+    });
+    document.getElementById("signup-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitForm("signup-form", "/api/auth/sign-up/email");
+    });
+  </script>
 </body>
 </html>`;
   return new Response(html, { headers: { "Content-Type": "text/html" } });
@@ -333,13 +379,32 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname.startsWith("/api/auth") || url.pathname.startsWith("/.well-known")) {
+    // Well-known OAuth discovery endpoints (root paths)
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      if (request.method === "OPTIONS") return handleOptions();
+      const auth = createAuth(env);
+      const res = await oAuthDiscoveryMetadata(auth)(request);
+      const headers = new Headers(res.headers);
+      Object.entries(corsHeaders()).forEach(([k, v]) => headers.set(k, v));
+      return new Response(res.body, { status: res.status, headers });
+    }
+
+    if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      if (request.method === "OPTIONS") return handleOptions();
+      const auth = createAuth(env);
+      const res = await oAuthProtectedResourceMetadata(auth)(request);
+      const headers = new Headers(res.headers);
+      Object.entries(corsHeaders()).forEach(([k, v]) => headers.set(k, v));
+      return new Response(res.body, { status: res.status, headers });
+    }
+
+    if (url.pathname.startsWith("/api/auth")) {
       const auth = createAuth(env);
       return auth.handler(request);
     }
 
     if (url.pathname === "/sign-in") {
-      return Promise.resolve(signInPage());
+      return Promise.resolve(signInPage(request));
     }
 
     if (url.pathname === "/mcp") {
