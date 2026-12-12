@@ -1,12 +1,33 @@
 import { createAuth } from "./auth";
+import { withMcpAuth, oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 import { McpServer } from "@modelcontextprotocol/server";
 import { ResourceTemplate, ResourceNotFoundError } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { env as workerEnv } from "cloudflare:workers";
-import { oAuthDiscoveryMetadata, oAuthProtectedResourceMetadata } from "better-auth/plugins";
 
-const NOTE_KEY_PREFIX = "note:";
+// Who is calling. Built by the /mcp wrapper from the verified access token (userId)
+// and a fresh D1 membership lookup (orgId, role). Never taken from tool arguments.
+type Identity = { userId: string; orgId: string; role: string };
+
+function requireIdentity(ctx: { http?: { authInfo?: { extra?: Record<string, unknown> } } }): Identity {
+  const x = ctx.http?.authInfo?.extra as Partial<Identity> | undefined;
+  if (!x?.userId || !x?.orgId || !x?.role) throw new Error("Not signed in");
+  return { userId: x.userId, orgId: x.orgId, role: x.role };
+}
+
+// Every note key is prefixed by company and owner: org:<orgId>:user:<userId>:note:<noteId>
+function notePrefix(who: Identity): string {
+  return `org:${who.orgId}:user:${who.userId}:note:`;
+}
+function noteKey(who: Identity, noteId: string): string {
+  return `${notePrefix(who)}${noteId}`;
+}
+
+// Roles can be a comma-separated list. owner counts as admin.
+function isAdminRole(role: string): boolean {
+  return role.split(",").map((r) => r.trim()).some((r) => r === "admin" || r === "owner");
+}
 const TITLE_MAX = 120;
 const BODY_MAX = 5000;
 const LIST_LIMIT_MAX = 100;
@@ -48,13 +69,15 @@ function createServer() {
         openWorldHint: false,
       },
     },
-    async ({ limit, cursor }) => {
+    async ({ limit, cursor }, ctx) => {
+      const who = requireIdentity(ctx);
+      const prefix = notePrefix(who);
       const kv = workerEnv.NOTES;
-      const list = await kv.list({ prefix: NOTE_KEY_PREFIX, limit, cursor });
+      const list = await kv.list({ prefix, limit, cursor });
       const notes: { id: string; title: string; updatedAt: string }[] = [];
 
       for (const key of list.keys) {
-        const id = key.name.slice(NOTE_KEY_PREFIX.length);
+        const id = key.name.slice(prefix.length);
         const metadata = key.metadata as { title?: string; updatedAt?: string } | undefined;
         if (metadata?.title && metadata?.updatedAt) {
           notes.push({ id, title: metadata.title, updatedAt: metadata.updatedAt });
@@ -111,9 +134,9 @@ function createServer() {
         openWorldHint: false,
       },
     },
-    async ({ id }) => {
+    async ({ id }, ctx) => {
       const kv = workerEnv.NOTES;
-      const key = `${NOTE_KEY_PREFIX}${id}`;
+      const key = noteKey(requireIdentity(ctx), id);
       const note = await kv.get(key, { type: "json" }) as { title: string; body: string; createdAt: string; updatedAt: string } | null;
 
       if (!note) {
@@ -151,11 +174,11 @@ function createServer() {
         openWorldHint: false,
       },
     },
-    async ({ title, body }) => {
+    async ({ title, body }, ctx) => {
       const kv = workerEnv.NOTES;
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      const key = `${NOTE_KEY_PREFIX}${id}`;
+      const key = noteKey(requireIdentity(ctx), id);
 
       const note = { title, body, createdAt: now, updatedAt: now };
       await kv.put(key, JSON.stringify(note), {
@@ -191,9 +214,9 @@ function createServer() {
         openWorldHint: false,
       },
     },
-    async ({ id }) => {
+    async ({ id }, ctx) => {
       const kv = workerEnv.NOTES;
-      const key = `${NOTE_KEY_PREFIX}${id}`;
+      const key = noteKey(requireIdentity(ctx), id);
       const existed = await kv.get(key);
 
       if (!existed) {
@@ -215,6 +238,57 @@ function createServer() {
     }
   );
 
+  server.registerTool(
+    "list_company_members",
+    {
+      description:
+        "Admin only. Lists the people in the caller's own company with their role (id, name, email, role). Takes no arguments: the company always comes from the signed-in session. Members get a 403 error.",
+      inputSchema: {},
+      outputSchema: z.object({
+        members: z.array(
+          z.object({
+            userId: z.string(),
+            name: z.string(),
+            email: z.string(),
+            role: z.string(),
+          })
+        ),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_args, ctx) => {
+      const who = requireIdentity(ctx);
+      // Fresh role check on every call, straight from the membership table.
+      const row = await workerEnv.DB
+        .prepare("SELECT role FROM member WHERE userId = ?1 AND organizationId = ?2")
+        .bind(who.userId, who.orgId)
+        .first<{ role: string }>();
+      if (!row || !isAdminRole(row.role)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "403 Forbidden: this tool needs the admin role in your company." }],
+        };
+      }
+      const rows = await workerEnv.DB
+        .prepare(
+          "SELECT m.userId AS userId, u.name AS name, u.email AS email, m.role AS role FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ?1 ORDER BY m.createdAt"
+        )
+        .bind(who.orgId)
+        .all<{ userId: string; name: string; email: string; role: string }>();
+      const members = rows.results ?? [];
+      const lines = members.map((m) => `${m.name} <${m.email}> | ${m.role} | ${m.userId}`);
+      return {
+        structuredContent: { members },
+        content: [{ type: "text", text: `Company members (${members.length}):\n${lines.join("\n")}` }],
+      };
+    }
+  );
+
   // Resource template for note://{id}
   // ListResourcesCallback type: (ctx: ServerContext) => ListResourcesResult | Promise<ListResourcesResult>
   // The SDK's resources/list handler calls this callback with ONLY ctx (no cursor),
@@ -227,9 +301,10 @@ function createServer() {
       // nextCursor from the result. Return only the first LIST_LIMIT_DEFAULT notes
       // with no cursor. Larger collections are handled by list_notes tool which
       // supports cursor pagination.
-      const list = await kv.list({ prefix: "note:", limit: LIST_LIMIT_DEFAULT });
+      const prefix = notePrefix(requireIdentity(ctx));
+      const list = await kv.list({ prefix, limit: LIST_LIMIT_DEFAULT });
       const resources = list.keys.map((k) => {
-        const id = k.name.slice("note:".length);
+        const id = k.name.slice(prefix.length);
         const meta = k.metadata as { title?: string } | undefined;
         return {
           uri: `note://${id}`,
@@ -263,7 +338,7 @@ function createServer() {
       }
 
       const kv = workerEnv.NOTES;
-      const key = `note:${id}`;
+      const key = noteKey(requireIdentity(ctx), parseResult.data);
       const note = await kv.get(key, { type: "json" }) as { title?: string; body?: string } | null;
 
       if (!note?.title || !note?.body) {
@@ -308,94 +383,60 @@ const handler = createMcpHandler(createServer);
 // Initialize notifier after handler creation (handler is a singleton)
 resourcesNotifier = handler.notify;
 
-function corsHeaders(): Record<string, string> {
-  return {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Max-Age": "86400",
-  };
-}
-
-function handleOptions(): Response {
-  return new Response(null, { status: 204, headers: corsHeaders() });
-}
-
-function signInPage(request: Request): Response {
-  const url = new URL(request.url);
-  const searchParams = url.searchParams.toString();
-  const queryString = searchParams ? `?${searchParams}` : "";
-  
+function signInPage(): Response {
   const html = `<!DOCTYPE html>
 <html>
 <body>
   <h2>Sign In</h2>
-  <form id="signin-form">
+  <form method="post" action="/api/auth/sign-in/email">
     <input name="email" type="email" placeholder="Email" required />
     <input name="password" type="password" placeholder="Password" required />
     <button type="submit">Sign In</button>
   </form>
   <h2>Sign Up</h2>
-  <form id="signup-form">
+  <form method="post" action="/api/auth/sign-up/email">
     <input name="email" type="email" placeholder="Email" required />
     <input name="name" type="text" placeholder="Name" required />
     <input name="password" type="password" placeholder="Password" required />
     <button type="submit">Sign Up</button>
   </form>
-  <script>
-    async function submitForm(formId, endpoint) {
-      const form = document.getElementById(formId);
-      const formData = new FormData(form);
-      const res = await fetch(endpoint + "${queryString}", {
-        method: "POST",
-        body: formData,
-        redirect: "manual"
-      });
-      if (res.redirected || res.status === 302 || res.status === 303) {
-        const location = res.headers.get("location");
-        if (location) window.location.href = location;
-      } else if (res.ok) {
-        const data = await res.json();
-        if (data.redirectTo) {
-          window.location.href = data.redirectTo;
-        }
-      }
-    }
-    document.getElementById("signin-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      submitForm("signin-form", "/api/auth/sign-in/email");
-    });
-    document.getElementById("signup-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      submitForm("signup-form", "/api/auth/sign-up/email");
-    });
-  </script>
 </body>
 </html>`;
   return new Response(html, { headers: { "Content-Type": "text/html" } });
+}
+
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+  "Access-Control-Expose-Headers": "mcp-session-id, WWW-Authenticate",
+};
+
+function withCors(res: Response): Response {
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) out.headers.set(k, v);
+  return out;
+}
+
+function json(status: number, body: unknown): Response {
+  return withCors(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    // Well-known OAuth discovery endpoints (root paths)
-    if (url.pathname === "/.well-known/oauth-authorization-server") {
-      if (request.method === "OPTIONS") return handleOptions();
+    // Discovery metadata at the root paths clients look for.
+    if (url.pathname.startsWith("/.well-known/")) {
+      if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
       const auth = createAuth(env);
-      const res = await oAuthDiscoveryMetadata(auth)(request);
-      const headers = new Headers(res.headers);
-      Object.entries(corsHeaders()).forEach(([k, v]) => headers.set(k, v));
-      return new Response(res.body, { status: res.status, headers });
-    }
-
-    if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
-      if (request.method === "OPTIONS") return handleOptions();
-      const auth = createAuth(env);
-      const res = await oAuthProtectedResourceMetadata(auth)(request);
-      const headers = new Headers(res.headers);
-      Object.entries(corsHeaders()).forEach(([k, v]) => headers.set(k, v));
-      return new Response(res.body, { status: res.status, headers });
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return withCors(await oAuthDiscoveryMetadata(auth)(request));
+      }
+      if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return withCors(await oAuthProtectedResourceMetadata(auth)(request));
+      }
+      return new Response("Not found", { status: 404 });
     }
 
     if (url.pathname.startsWith("/api/auth")) {
@@ -404,11 +445,33 @@ export default {
     }
 
     if (url.pathname === "/sign-in") {
-      return Promise.resolve(signInPage(request));
+      return Promise.resolve(signInPage());
     }
 
     if (url.pathname === "/mcp") {
-      return handler(request, env, ctx);
+      // CORS preflight carries no token.
+      if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
+
+      const auth = createAuth(env);
+      const protectedHandler = withMcpAuth(auth, async (req, session) => {
+        // Token is valid. Look up the caller's company and role fresh on every request.
+        const m = await env.DB
+          .prepare("SELECT organizationId, role FROM member WHERE userId = ?1 ORDER BY createdAt ASC LIMIT 1")
+          .bind(session.userId)
+          .first<{ organizationId: string; role: string }>();
+        if (!m) return json(403, { error: "forbidden", error_description: "This user belongs to no company." });
+
+        const scopes = String(session.scopes ?? "").split(/[ ,]+/).filter(Boolean);
+        const authInfo = {
+          token: session.accessToken,
+          clientId: session.clientId,
+          scopes,
+          expiresAt: Math.floor(new Date(session.accessTokenExpiresAt).getTime() / 1000),
+          extra: { userId: session.userId, orgId: m.organizationId, role: m.role },
+        };
+        return handler.fetch(req, { authInfo });
+      });
+      return withCors(await protectedHandler(request));
     }
 
     return Promise.resolve(new Response("Not found", { status: 404 }));

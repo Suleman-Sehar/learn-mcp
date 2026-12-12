@@ -20,7 +20,7 @@
 		}
 	],
 	"vars": {
-		"BETTER_AUTH_URL": "http://localhost:8787"
+		"BETTER_AUTH_URL": "https://learn-mcp-step-04.suleman-giaic.workers.dev"
 	},
 	"secrets": {
 		"required": ["BETTER_AUTH_SECRET"]

@@ -1,16 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import { env as workerEnv } from "cloudflare:workers";
 import worker from "../src/index";
+import { setupAuthDb, makeUser, authState } from "./auth-helpers";
 
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
-async function rpc(method: string, params: Record<string, unknown>): Promise<any> {
+beforeAll(async () => {
+  await setupAuthDb();
+  authState.defaultToken = (await makeUser({ label: "default" })).token;
+});
+
+async function rpc(method: string, params: Record<string, unknown>, token: string = authState.defaultToken): Promise<any> {
   const request = new Request("http://example.com/mcp", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       Host: "example.com",
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
@@ -41,7 +48,7 @@ async function rpc(method: string, params: Record<string, unknown>): Promise<any
 
 async function purgeNotes() {
   const kv = workerEnv.NOTES;
-  const list = await kv.list({ prefix: "note:", limit: 1000 });
+  const list = await kv.list({ prefix: "org:", limit: 1000 });
   await Promise.all(list.keys.map((k) => kv.delete(k.name)));
 }
 
