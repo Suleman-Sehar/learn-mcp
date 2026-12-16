@@ -27,8 +27,10 @@ The notes server from Steps 2 and 3, now behind OAuth sign-in. Better Auth 1.6.3
 
 ## Evidence
 - `claude-connector.png`: the connector is connected and lists five tools.
-- `claude.png`: creating notes and listing them in Claude.
+- `claude.png`: creating two notes in Claude, with the tool-call lines visible.
 - `chatgpt.png`: ChatGPT lists the same notes.
+- `chatgpt-summary.png`: ChatGPT summarizes both notes.
+- `claude-members.png` and `chatgpt-members.png`: the admin-only `list_company_members` tool in each app (email and user ID hidden).
 
 ## Limits I know about
 - Both apps were signed in as the same account, so the screenshots do not show two users apart. That is covered by the automated tests.
