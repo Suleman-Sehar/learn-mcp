@@ -1,0 +1,28 @@
+{
+	"name": "learn-mcp-step-05",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-08-22",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": {
+		"enabled": true
+	},
+	"kv_namespaces": [
+		{
+			"binding": "NOTES",
+			"id": "8b954349f10349bc97bc9f763e903a3b"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "learn-mcp-step-05-auth",
+			"database_id": "3e6da0b5-a243-4ba1-8aa5-8ffa674e73cb"
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "https://learn-mcp-step-05.suleman-giaic.workers.dev"
+	},
+	"secrets": {
+		"required": ["BETTER_AUTH_SECRET", "DATABASE_URL"]
+	}
+}
